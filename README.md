@@ -49,8 +49,21 @@ The server picks the imposter and the words. Each phone receives only its own ca
 2. Everyone else scans the QR code or opens the invite link, types their name and joins. The lobby fills up live (for example, 12/20).
 3. The host picks the maximum number of players (3–20; for example, 15 means only 15 can join), the number of imposters (1–3), what the imposter gets (a similar word or just the category) and a word category. Then the host taps **Start**.
 4. Each player taps their card in private. Crew members see the shared word. The imposter sees "You are the imposter 🤫" and a different but similar word.
-5. The app picks someone at random to give the first clue. Everyone takes turns giving clues, discusses and votes out loud. Then the host taps **Reveal the imposter**, and the answer appears on every phone.
-6. **New round** keeps the same players and picks a new imposter and word. Anyone who joins during a round gets a card in the next one.
+5. The app picks someone at random to give the first clue. Everyone takes turns giving clues and discusses.
+6. The host taps **Start voting**. Each player votes on their own phone for who they think the imposter is (with 2 or 3 imposters, they pick that many suspects). Players can change their vote until voting ends. When everyone has voted, the result appears on every phone automatically. The host can also tap **End voting & reveal** early.
+7. The reveal shows the imposter(s), both words, the vote count for each player, who voted for whom, and the points each player earned that round.
+8. **New round** keeps the same players and scores and picks a new imposter and word. Anyone who joins during a round gets a card in the next one.
+
+### Points
+
+- **Crew:** +1 for each imposter you voted for.
+- **Imposter:** +3 if you are not voted out.
+
+The players with the most votes are voted out, one per imposter in the round. If a tie crosses that limit, nobody in the tie is voted out. Scores carry over between rounds and are shown in the lobby. The host can tap **Reset scores** there. If the host reveals without anyone voting, no points are given.
+
+### Categories
+
+Food, Places, Animals, Objects, Jobs, Activities, Marketing, Office, or Mixed (a random category each round).
 
 If a player refreshes or closes the page, they rejoin automatically, because their seat is remembered on that phone. The host can remove players with ×. If the host leaves, the next player becomes host.
 

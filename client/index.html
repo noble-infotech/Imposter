@@ -65,6 +65,16 @@
   .fade{animation:fade .25s ease}
   @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
   .loading{color:var(--muted);text-align:center;padding:40px 0}
+  .vote-list{display:flex;flex-direction:column;gap:8px;margin:12px 0}
+  .vote-list button{text-align:left;display:flex;justify-content:space-between;align-items:center}
+  .vote-list button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+  .board{width:100%;border-collapse:collapse;font-size:15px}
+  .board td{padding:8px 4px;border-bottom:1px solid var(--line)}
+  .board tr:last-child td{border-bottom:0}
+  .board .pts{text-align:right;font-family:"Bricolage Grotesque";font-weight:700;font-size:17px}
+  .board .delta{text-align:right;color:var(--good);font-size:13px;width:56px}
+  .bar{height:8px;border-radius:99px;background:var(--accent2);margin-top:4px}
+  .bar.imp{background:var(--accent)}
   .offline{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:#3a2a10;border:1px solid #6b4d1a;color:#ffd68a;padding:8px 14px;border-radius:999px;font-size:13px;display:none}
 </style>
 </head>
@@ -78,7 +88,7 @@
 
 <script>
 const API = window.IMPOSTER_API || "/server/imposter_api";
-const CATS = ["Mixed","Food","Places","Animals","Objects","Jobs","Activities"];
+const CATS = ["Mixed","Food","Places","Animals","Objects","Jobs","Activities","Marketing","Office"];
 const POLL_MS = 2000;
 
 const app = document.getElementById("app"), hdr = document.getElementById("hdr");
@@ -88,6 +98,9 @@ const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b 
 
 let session = ls.get("imposter_session");   // {code, token, name}
 let state = null, lastVersion = -1, revealedRound = null, pollTimer = null, rejoining = false;
+let voteSel = { round: 0, ids: [] };      // picks being made on this phone
+let myVote = ls.get("imposter_vote");      // {code, round, ids}: last vote sent, re-sent if a concurrent write dropped it
+let resending = false;
 
 async function api(path, opts = {}){
   const res = await fetch(API + path, {
@@ -118,7 +131,7 @@ function renderEntry(prefillCode, errMsg){
   const code = prefillCode || roomFromUrl();
   const savedName = ls.get("imposter_name") || "";
   app.innerHTML = `<div class="fade">
-    <p class="sub">Everyone gets the same secret word — except the imposter, who gets a different one. Take turns giving a clue, then vote out who you think is faking it. Up to 20 players, each on their own phone.</p>
+    <p class="sub">Everyone gets the same secret word — except the imposter, who gets a different one. Take turns giving a clue, then vote on your phone for who you think is faking it. Catch the imposter to score points; imposters score by getting away. Up to 20 players, each on their own phone.</p>
     <div class="card">
       <h2>${code ? "Join room " + esc(code) : "Join a room"}</h2>
       <form id="joinF">
@@ -186,6 +199,7 @@ async function poll(){
     }
     if (s.version !== lastVersion){ lastVersion = s.version; state = s; render(); }
     else state = s;
+    resendVoteIfLost(s);
   } catch(e){
     if (e.status === 404){ ls.del("imposter_session"); session = null; return renderEntry("", e.message); }
     document.getElementById("offline").style.display = "block";
@@ -199,6 +213,14 @@ async function act(path, body = {}){
     const s = await api(`/rooms/${session.code}/${path}`, { body: { token: session.token, ...body } });
     if (s && s.version != null){ state = s; lastVersion = s.version; render(); }
   } catch(e){ toast(e.message); }
+}
+
+function resendVoteIfLost(s){
+  const v = s.round?.voting;
+  if (s.phase !== "voting" || !v?.canVote || v.mine.length || resending) return;
+  if (!myVote || myVote.code !== s.code || myVote.round !== s.roundNo) return;
+  resending = true;
+  api(`/rooms/${s.code}/vote`, { body: { token: session.token, ids: myVote.ids } }).catch(() => {}).finally(() => { resending = false; });
 }
 
 /* ---------------- Room screens ---------------- */
@@ -221,7 +243,7 @@ function settingsHTML(isHost){
     <label>What the imposter gets</label>
     <div class="seg${ro}" id="sClue"><button ${dis} data-v="word" class="${s.clue==="word"?"on":""}">A similar word</button><button ${dis} data-v="category" class="${s.clue==="category"?"on":""}">Just the category</button></div>
     <label>Category</label>
-    <select id="sCat" ${dis}>${CATS.map(c=>`<option ${s.category===c?"selected":""}>${c}</option>`).join("")}</select>`;
+    <select id="sCat" ${dis}>${(state.categories || CATS).map(c=>`<option ${s.category===c?"selected":""}>${c}</option>`).join("")}</select>`;
 }
 function bindSettings(){
   const send = patch => act("settings", { settings: { ...state.settings, ...patch } });
@@ -244,6 +266,7 @@ function renderLobby(){
       <div class="row" style="justify-content:space-between"><h2>Players</h2><span class="count">${n}/${s.max}</span></div>
       <div class="players">${s.players.map(p=>`<span class="chip ${p.id===s.you.id?"me":""}">${p.host?"👑 ":""}${esc(p.name)}${p.id===s.you.id?" (you)":""}${isHost && p.id!==s.you.id?`<button class="x" data-kick="${esc(p.id)}" title="Remove">×</button>`:""}</span>`).join("")}</div>
     </div>
+    ${s.roundNo ? `<div class="card"><div class="row" style="justify-content:space-between"><h2>Scoreboard</h2>${isHost?`<button class="small ghost" id="resetB">Reset scores</button>`:""}</div>${boardHTML()}</div>` : ""}
     <div class="card">${settingsHTML(isHost)}${isHost?"":`<p class="note">Only the host can change these.</p>`}</div>
     ${isHost
       ? `<button class="primary block" id="startB" ${n<s.min?"disabled":""}>${n<s.min?`Waiting for at least ${s.min} players…`:`Start game with ${n} players`}</button>`
@@ -260,6 +283,7 @@ function renderLobby(){
     confirmBox(`Remove ${p?.name || "this player"}?`, "Remove", () => act("kick", { id: b.dataset.kick }));
   });
   const sb = document.getElementById("startB"); if (sb) sb.onclick = () => act("start");
+  const rb = document.getElementById("resetB"); if (rb) rb.onclick = () => confirmBox("Reset everyone's score to 0?", "Reset", () => act("reset-scores"));
   document.getElementById("leaveB").onclick = () => confirmBox(isHost ? "Leave the room? The next player becomes host." : "Leave the room?", "Leave", async () => {
     try { await api(`/rooms/${session.code}/leave`, { body: { token: session.token } }); } catch(e){}
     stopPolling(); leaveSession();
@@ -277,22 +301,80 @@ function cardHTML(){
   return `<div class="secret crew fade" id="secret"><div class="tag">You're crew · ${esc(c.category)}</div><div class="big">${esc(c.word)}</div><div class="hint" style="color:#bfe9d6">Give clues that prove you know it — without making it too obvious.</div><div class="note">Tap to hide</div></div>`;
 }
 
+function boardHTML(roundPoints){
+  const delta = Object.fromEntries((roundPoints || []).map(p => [p.id, p.points]));
+  const rows = state.players.slice().sort((a,b) => b.score - a.score || a.name.localeCompare(b.name));
+  const medal = i => ["🥇","🥈","🥉"][i] || `<span style="color:var(--muted)">${i+1}.</span>`;
+  return `<table class="board">${rows.map((p,i)=>`<tr><td style="width:34px">${medal(i)}</td><td>${esc(p.name)}${p.id===state.you.id?" <span style='color:var(--muted)'>(you)</span>":""}</td>
+    ${roundPoints ? `<td class="delta">${delta[p.id] ? "+" + delta[p.id] : ""}</td>` : ""}<td class="pts">${p.score}</td></tr>`).join("")}</table>`;
+}
+
 function revealHTML(){
-  const r = state.reveal;
-  return `<div class="card fade" style="line-height:1.7">
+  const r = state.reveal, res = r.result, P = state.points;
+  let html = `<div class="card fade" style="line-height:1.7">
     <h2>${r.imposters.length>1?"The imposters were":"The imposter was"}</h2>
     <div style="color:var(--accent);font-weight:800;font-size:26px;font-family:'Bricolage Grotesque'">${r.imposters.map(esc).join(", ")}</div>
     <div>Crew word: <b>${esc(r.word)}</b> · Imposter ${r.clue==="word"?`word: <b>${esc(r.decoy)}</b>`:"got only the category"}</div>
   </div>`;
+  if (!res) return html + `<div class="card sub fade">No votes were cast this round, so no points were given.</div>`;
+  const max = Math.max(1, ...res.tally.map(t => t.votes));
+  const verdict = !res.escaped.length ? `🎉 Crew wins! ${res.caught.map(esc).join(", ")} ${res.caught.length>1?"were":"was"} voted out.`
+    : !res.caught.length ? `😈 ${res.escaped.map(esc).join(", ")} got away${res.votedOut.length ? ` — the crew voted out ${res.votedOut.map(esc).join(", ")}` : " — nobody was voted out (tie)"}.`
+    : `⚖️ Split result: ${res.caught.map(esc).join(", ")} caught, ${res.escaped.map(esc).join(", ")} escaped.`;
+  html += `<div class="card fade"><h2>Votes</h2><p class="sub">${verdict}</p>
+    ${res.tally.filter(t=>t.votes).map(t=>`<div style="margin-bottom:10px"><div class="row" style="justify-content:space-between"><span>${t.imposter?"🤫 ":""}${esc(t.name)}</span><b>${t.votes}</b></div><div class="bar ${t.imposter?"imp":""}" style="width:${t.votes/max*100}%"></div></div>`).join("")}
+    <details style="margin-top:8px"><summary class="sub" style="cursor:pointer;margin:0">Who voted for whom</summary>
+      <div class="note">${res.ballots.map(b=>`${esc(b.name)} → ${b.picks.map(esc).join(", ")}`).join("<br>")}</div></details>
+  </div>
+  <div class="card fade"><h2>Scoreboard</h2><p class="sub">Crew: +${P.correctVote} for each imposter you voted for. Imposter: +${P.escaped} for not getting voted out.</p>${boardHTML(res.points)}</div>`;
+  return html;
+}
+
+function votingHTML(){
+  const v = state.round.voting, n = v.picks;
+  const status = `<div class="row" style="justify-content:space-between"><h2>🗳️ Vote</h2><span class="count">${v.voted}/${v.total} voted</span></div>`;
+  if (!v.canVote) return `<div class="card fade">${status}<p class="sub" style="margin:0">You joined mid-round — you can vote next round.</p></div>`;
+  if (voteSel.round !== state.roundNo) voteSel = { round: state.roundNo, ids: v.mine.slice() };
+  const mine = v.mine.map(id => v.candidates.find(c => c.id === id)?.name || "?");
+  const others = v.candidates.filter(c => c.id !== state.you.id);
+  return `<div class="card fade">${status}
+    <p class="sub" style="margin:0">${n>1?`Pick the ${n} players you think are the imposters.`:"Who do you think is the imposter?"}${mine.length?` You voted for <b style="color:var(--text)">${mine.map(esc).join(", ")}</b> — you can change it until voting ends.`:""}</p>
+    <div class="vote-list">${others.map(c=>`<button data-vote="${esc(c.id)}" class="${voteSel.ids.includes(c.id)?"on":""}"><span>${esc(c.name)}</span><span>${v.votedIds.includes(c.id)?"✓ voted":""}</span></button>`).join("")}</div>
+    <button class="primary block" id="castB" ${voteSel.ids.length!==n?"disabled":""}>${mine.length?"Change vote":"Lock in vote"}${n>1?` (${voteSel.ids.length}/${n})`:""}</button>
+  </div>`;
+}
+function bindVoting(){
+  const v = state.round.voting;
+  document.querySelectorAll("[data-vote]").forEach(b => b.onclick = () => {
+    const id = b.dataset.vote, ids = voteSel.ids;
+    if (ids.includes(id)) voteSel.ids = ids.filter(x => x !== id);
+    else voteSel.ids = v.picks === 1 ? [id] : ids.length < v.picks ? [...ids, id] : ids;
+    // Update in place (a full render would replay the fade-in on every tap)
+    document.querySelectorAll("[data-vote]").forEach(x => x.classList.toggle("on", voteSel.ids.includes(x.dataset.vote)));
+    const cb = document.getElementById("castB");
+    cb.disabled = voteSel.ids.length !== v.picks;
+    cb.textContent = (v.mine.length ? "Change vote" : "Lock in vote") + (v.picks > 1 ? ` (${voteSel.ids.length}/${v.picks})` : "");
+  });
+  const cb = document.getElementById("castB");
+  if (cb) cb.onclick = () => {
+    myVote = { code: state.code, round: state.roundNo, ids: voteSel.ids.slice() }; ls.set("imposter_vote", myVote);
+    act("vote", { ids: voteSel.ids });
+  };
 }
 
 function hostControls(){
   if (!state.you.host) return `<p class="note center">The host controls the reveal and next round.</p>`;
-  return `${state.phase==="playing" ? `<button class="violet block" id="revB">Reveal the imposter</button><div class="spacer"></div>` : ""}
+  const v = state.round?.voting;
+  return `${state.phase==="playing" ? `<button class="violet block" id="voteB">Start voting</button><div class="spacer"></div>` : ""}
+    ${state.phase==="voting" ? `<button class="violet block" id="revB">End voting & reveal (${v.voted}/${v.total} voted)</button><div class="spacer"></div>` : ""}
     <div class="grid2"><button id="nextB">New round</button><button id="lobbyB">Back to lobby</button></div>`;
 }
 function bindHost(){
-  const rv = document.getElementById("revB"); if (rv) rv.onclick = () => confirmBox("Reveal the imposter on everyone's phone?", "Reveal", () => act("reveal"));
+  const vb = document.getElementById("voteB"); if (vb) vb.onclick = () => confirmBox("Clues done? Open voting on everyone's phone.", "Start voting", () => act("vote-start"));
+  const rv = document.getElementById("revB"); if (rv) rv.onclick = () => {
+    const v = state.round.voting;
+    confirmBox(v.voted < v.total ? `Only ${v.voted} of ${v.total} have voted. End voting and reveal anyway?` : "Reveal the imposter on everyone's phone?", "Reveal", () => act("reveal"));
+  };
   const nx = document.getElementById("nextB"); if (nx) nx.onclick = () => confirmBox("Start a new round? New imposter, new word.", "New round", () => act("start"));
   const lb = document.getElementById("lobbyB"); if (lb) lb.onclick = () => act("lobby");
 }
@@ -303,18 +385,20 @@ function renderRound(){
     <div class="row wrap-r" style="margin-bottom:12px"><span class="pill">Round ${s.roundNo}</span><span class="pill">${s.round.size} players</span><span class="pill">${s.round.imposterCount} imposter${s.round.imposterCount>1?"s":""}</span></div>
     ${cardHTML()}
     <div class="spacer"></div>
-    <div class="card"><div class="sub" style="margin:0">🎤 <b style="color:var(--text)">${esc(s.round.firstName)}</b> gives the first clue, then go around the circle. Discuss, then vote out who you think the imposter is.</div></div>
+    ${s.phase==="playing" ? `<div class="card"><div class="sub" style="margin:0">🎤 <b style="color:var(--text)">${esc(s.round.firstName)}</b> gives the first clue, then go around the circle. When everyone's done, the host opens voting.</div></div>` : ""}
+    ${s.phase==="voting" ? votingHTML() : ""}
     ${s.phase==="reveal" ? revealHTML() : ""}
     ${hostControls()}
   </div>`;
   document.getElementById("secret").onclick = () => { revealedRound = revealedRound === s.roundNo ? null : s.roundNo; render(); };
+  if (s.phase === "voting") bindVoting();
   bindHost();
 }
 
 function renderWaiting(){
   app.innerHTML = `<div class="fade"><div class="card center"><div style="font-size:40px">⏳</div><h2>Round in progress</h2>
     <p class="sub" style="margin:0">You joined after this round started — you'll get a card in the next one.</p></div>
-    ${state.phase==="reveal" ? revealHTML() : ""}${hostControls()}</div>`;
+    ${state.phase==="voting" ? votingHTML() : ""}${state.phase==="reveal" ? revealHTML() : ""}${hostControls()}</div>`;
   bindHost();
 }
 
