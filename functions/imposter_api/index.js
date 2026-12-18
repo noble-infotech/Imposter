@@ -15,6 +15,9 @@ try { catalyst = require('zcatalyst-sdk-node'); } catch (e) { /* local dev witho
 const MAX_PLAYERS = 20;
 const MIN_PLAYERS = 3;
 const ROOM_TTL_HOURS = 6;
+// Points
+const PTS_CORRECT_VOTE = 1; // crew: per imposter they voted for
+const PTS_ESCAPED = 3;      // imposter: not voted out
 const limitOf = room => Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, +room.settings?.maxPlayers || MAX_PLAYERS));
 
 /* ---------------- Word bank: [crew word, imposter word] ---------------- */
@@ -24,7 +27,9 @@ const WORDS = {
   Animals: [['Lion','Tiger'],['Dog','Wolf'],['Cat','Rabbit'],['Elephant','Hippo'],['Eagle','Owl'],['Shark','Dolphin'],['Monkey','Gorilla'],['Snake','Lizard'],['Horse','Donkey'],['Peacock','Parrot'],['Penguin','Duck'],['Bee','Butterfly'],['Frog','Turtle'],['Camel','Giraffe'],['Cow','Buffalo']],
   Objects: [['Phone','Laptop'],['Umbrella','Raincoat'],['Pillow','Blanket'],['Watch','Bracelet'],['Mirror','Window'],['Guitar','Violin'],['Candle','Torch'],['Backpack','Suitcase'],['Toothbrush','Comb'],['Scissors','Knife'],['Sunglasses','Spectacles'],['Fan','AC'],['Pen','Pencil'],['Bicycle','Scooter'],['Key','Lock'],['Shoes','Sandals']],
   Jobs: [['Doctor','Nurse'],['Pilot','Astronaut'],['Teacher','Principal'],['Chef','Waiter'],['Police officer','Security guard'],['Firefighter','Lifeguard'],['Actor','Singer'],['Farmer','Gardener'],['Lawyer','Judge'],['Photographer','Painter'],['Engineer','Architect'],['Dentist','Barber'],['Cricketer','Footballer'],['Journalist','YouTuber']],
-  Activities: [['Swimming','Surfing'],['Dancing','Singing'],['Camping','Hiking'],['Cooking','Baking'],['Cricket','Baseball'],['Chess','Carrom'],['Yoga','Meditation'],['Shopping','Window shopping'],['Painting','Drawing'],['Wedding','Birthday party'],['Road trip','Train journey'],['Karaoke','Concert'],['Gaming','Watching movies'],['Diwali',"New Year's Eve"]]
+  Activities: [['Swimming','Surfing'],['Dancing','Singing'],['Camping','Hiking'],['Cooking','Baking'],['Cricket','Baseball'],['Chess','Carrom'],['Yoga','Meditation'],['Shopping','Window shopping'],['Painting','Drawing'],['Wedding','Birthday party'],['Road trip','Train journey'],['Karaoke','Concert'],['Gaming','Watching movies'],['Diwali',"New Year's Eve"]],
+  Marketing: [['Instagram','Facebook'],['Reel','Story'],['Billboard','Banner'],['Logo','Mascot'],['Hashtag','Keyword'],['Influencer','Brand ambassador'],['Newsletter','Brochure'],['Discount','Coupon'],['Slogan','Tagline'],['SEO','Google Ads'],['Press release','Blog post'],['Flyer','Poster'],['Followers','Subscribers'],['Product launch','Webinar'],['Free sample','Free trial'],['TV ad','Radio jingle'],['Viral video','Meme'],['Customer review','Testimonial']],
+  Office: [['Meeting','Conference call'],['Stapler','Paper clip'],['Printer','Scanner'],['Boss','Manager'],['Intern','Trainee'],['Email','WhatsApp'],['Deadline','Target'],['Salary','Bonus'],['Coffee break','Lunch break'],['Desk','Cubicle'],['Whiteboard','Notice board'],['Excel','Google Sheets'],['Appraisal','Promotion'],['Resignation','Notice period'],['Team outing','Office party'],['Work from home','Leave'],['ID card','Visiting card'],['Projector','TV screen'],['Overtime','Night shift'],['HR','Accounts']]
 };
 const CATS = Object.keys(WORDS);
 
@@ -86,6 +91,49 @@ function pickRound(room) {
   };
 }
 
+// Round players who are still in the room can vote.
+function activeVoters(room) {
+  const r = room.round; if (!r) return [];
+  const present = new Set(room.players.map(p => p.id));
+  return r.playerIds.filter(id => present.has(id));
+}
+
+// Tally votes, decide who is voted out, and award points (once per round).
+function finishRound(room) {
+  const r = room.round;
+  room.phase = 'reveal';
+  if (!r || 'result' in r) return; // already scored
+  const votes = r.votes || {};
+  if (!Object.keys(votes).length) { r.result = null; return; } // revealed without voting: no points
+  const tally = {};
+  for (const id of r.playerIds) tally[id] = 0;
+  for (const ids of Object.values(votes)) for (const id of ids) if (id in tally) tally[id]++;
+  // Voted out: the top N vote-getters (N = number of imposters). A tie that crosses the cut-off saves everyone in it.
+  const n = r.imposterIds.length;
+  const groups = {};
+  for (const [id, c] of Object.entries(tally)) if (c > 0) (groups[c] = groups[c] || []).push(id);
+  const votedOut = [];
+  for (const c of Object.keys(groups).map(Number).sort((a, b) => b - a)) {
+    if (votedOut.length + groups[c].length > n) break;
+    votedOut.push(...groups[c]);
+  }
+  const points = {};
+  for (const id of r.playerIds) {
+    if (r.imposterIds.includes(id)) points[id] = votedOut.includes(id) ? 0 : PTS_ESCAPED;
+    else points[id] = (votes[id] || []).filter(v => r.imposterIds.includes(v)).length * PTS_CORRECT_VOTE;
+  }
+  room.scores = room.scores || {};
+  for (const [id, p] of Object.entries(points)) room.scores[id] = (room.scores[id] || 0) + p;
+  r.result = { tally, votedOut, points };
+}
+
+// After someone leaves or is removed, end voting if everyone left has voted.
+function maybeFinishVoting(room) {
+  if (room.phase !== 'voting') return;
+  const voters = activeVoters(room);
+  if (voters.length && voters.every(id => room.round.votes?.[id])) finishRound(room);
+}
+
 function publicState(room, me) {
   const nameOf = id => (room.players.find(p => p.id === id) || room.names?.[id] || {}).name || room.roundNames?.[id] || 'Someone';
   const r = room.round;
@@ -96,7 +144,9 @@ function publicState(room, me) {
     version: room.version,
     max: limitOf(room), min: MIN_PLAYERS,
     settings: room.settings,
-    players: room.players.map(p => ({ id: p.id, name: p.name, host: p.id === room.hostId })),
+    categories: ['Mixed', ...CATS],
+    points: { correctVote: PTS_CORRECT_VOTE, escaped: PTS_ESCAPED },
+    players: room.players.map(p => ({ id: p.id, name: p.name, host: p.id === room.hostId, score: room.scores?.[p.id] || 0 })),
     you: me ? { id: me.id, name: me.name, host: me.id === room.hostId } : null
   };
   if (r && room.phase !== 'lobby') {
@@ -113,8 +163,31 @@ function publicState(room, me) {
     } else {
       out.card = null; // joined mid-round
     }
+    if (room.phase === 'voting' || room.phase === 'reveal') {
+      const voters = activeVoters(room);
+      out.round.voting = {
+        picks: r.imposterIds.length,
+        total: voters.length,
+        voted: voters.filter(id => r.votes?.[id]).length,
+        votedIds: voters.filter(id => r.votes?.[id]),
+        candidates: voters.map(id => ({ id, name: nameOf(id) })),
+        canVote: !!(me && voters.includes(me.id)),
+        mine: (me && r.votes?.[me.id]) || []
+      };
+    }
     if (room.phase === 'reveal') {
-      out.reveal = { imposters: r.imposterIds.map(nameOf), word: r.word, decoy: r.decoy, clue: r.clue };
+      const res = r.result;
+      out.reveal = {
+        imposters: r.imposterIds.map(nameOf), word: r.word, decoy: r.decoy, clue: r.clue,
+        result: res ? {
+          tally: Object.entries(res.tally).sort((a, b) => b[1] - a[1]).map(([id, n]) => ({ name: nameOf(id), votes: n, imposter: r.imposterIds.includes(id) })),
+          votedOut: res.votedOut.map(nameOf),
+          caught: r.imposterIds.filter(id => res.votedOut.includes(id)).map(nameOf),
+          escaped: r.imposterIds.filter(id => !res.votedOut.includes(id)).map(nameOf),
+          points: Object.entries(res.points).map(([id, n]) => ({ id, name: nameOf(id), points: n, imposter: r.imposterIds.includes(id) })).sort((a, b) => b.points - a.points),
+          ballots: Object.entries(r.votes || {}).map(([id, ids]) => ({ name: nameOf(id), picks: ids.map(nameOf) }))
+        } : null
+      };
     }
   }
   return out;
@@ -149,7 +222,7 @@ app.post('/rooms', async (req, res) => {
     const room = {
       code, hostId: me.id, phase: 'lobby', roundNo: 0, version: 0,
       settings: { imposters: 1, clue: 'word', category: 'Mixed', maxPlayers: MAX_PLAYERS },
-      players: [me], round: null, roundNames: {}
+      players: [me], round: null, roundNames: {}, scores: {}
     };
     await save(req, room);
     res.json({ code, token: me.token });
@@ -216,10 +289,41 @@ app.post('/rooms/:code/start', (req, res) => hostAction(req, res, room => {
   room.phase = 'playing';
 }));
 
-app.post('/rooms/:code/reveal', (req, res) => hostAction(req, res, room => {
+app.post('/rooms/:code/vote-start', (req, res) => hostAction(req, res, room => {
   if (room.phase !== 'playing') return 'No round in progress.';
-  room.phase = 'reveal';
+  room.round.votes = {};
+  room.phase = 'voting';
 }));
+
+// Any player in the round casts (or changes) their vote.
+app.post('/rooms/:code/vote', async (req, res) => {
+  try {
+    const room = await loadRoom(req, res); if (!room) return;
+    const me = findMe(room, String(req.body?.token || ''));
+    if (!me) return fail(res, 403, "You're not in this room.");
+    if (room.phase !== 'voting') return fail(res, 400, 'Voting is closed.');
+    const r = room.round;
+    const voters = activeVoters(room);
+    if (!voters.includes(me.id)) return fail(res, 403, "You joined mid-round, so you can vote next round.");
+    const ids = [...new Set((Array.isArray(req.body?.ids) ? req.body.ids : []).map(String))];
+    const n = r.imposterIds.length;
+    if (ids.length !== n) return fail(res, 400, n > 1 ? `Pick ${n} suspects.` : 'Pick one suspect.');
+    if (ids.includes(me.id)) return fail(res, 400, "You can't vote for yourself.");
+    if (!ids.every(id => voters.includes(id))) return fail(res, 400, 'That player is not in this round.');
+    r.votes = { ...(r.votes || {}), [me.id]: ids };
+    maybeFinishVoting(room);
+    await save(req, room);
+    res.json(publicState(room, me));
+  } catch (e) { console.error(e); fail(res, 500, 'Server error.'); }
+});
+
+// Host ends the round early (from clues or voting). Points are awarded from any votes cast so far.
+app.post('/rooms/:code/reveal', (req, res) => hostAction(req, res, room => {
+  if (room.phase !== 'playing' && room.phase !== 'voting') return 'No round in progress.';
+  finishRound(room);
+}));
+
+app.post('/rooms/:code/reset-scores', (req, res) => hostAction(req, res, room => { room.scores = {}; }));
 
 app.post('/rooms/:code/lobby', (req, res) => hostAction(req, res, room => { room.phase = 'lobby'; }));
 
@@ -229,6 +333,8 @@ app.post('/rooms/:code/kick', (req, res) => hostAction(req, res, (room, me) => {
   const gone = room.players.find(p => p.id === id);
   if (gone) room.kicked = [...(room.kicked || []), gone.token].slice(-50);
   room.players = room.players.filter(p => p.id !== id);
+  if (room.scores) delete room.scores[id];
+  maybeFinishVoting(room);
 }));
 
 app.post('/rooms/:code/leave', async (req, res) => {
@@ -238,6 +344,8 @@ app.post('/rooms/:code/leave', async (req, res) => {
     if (!me) return res.json({ ok: true });
     room.players = room.players.filter(p => p.id !== me.id);
     if (room.hostId === me.id && room.players.length) room.hostId = room.players[0].id; // hand host to next person
+    if (room.scores) delete room.scores[me.id];
+    maybeFinishVoting(room);
     await save(req, room);
     res.json({ ok: true });
   } catch (e) { console.error(e); fail(res, 500, 'Server error.'); }
